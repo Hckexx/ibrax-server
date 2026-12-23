@@ -1,4 +1,5 @@
 import { config } from '../../config.js';
+import { ApiError } from '../../errors.js';
 
 const BASE_URL = config.tmdb.baseUrl;
 const API_TOKEN = config.tmdb.apiToken;
@@ -25,12 +26,16 @@ class TMDBClient {
         signal: controller.signal,
       });
 
-      if (response.status === 401) throw new Error('Invalid TMDB credentials');
-      if (response.status === 404) throw new Error('Resource not found');
-      if (response.status === 429) throw new Error('TMDB rate limit exceeded');
-      if (!response.ok) throw new Error(`TMDB error: ${response.status}`);
+      if (response.status === 401) throw new ApiError(502, 'Invalid TMDB credentials', 'UPSTREAM_ERROR');
+      if (response.status === 404) throw new ApiError(404, 'Resource not found', 'NOT_FOUND');
+      if (response.status === 429) throw new ApiError(503, 'TMDB rate limit exceeded', 'UPSTREAM_ERROR');
+      if (!response.ok) throw new ApiError(502, `TMDB error: ${response.status}`, 'UPSTREAM_ERROR');
 
-      return response.json();
+      return await response.json();
+    } catch (error: any) {
+      if (error?.name === 'AbortError') throw new ApiError(504, 'TMDB timed out', 'UPSTREAM_ERROR');
+      if (error instanceof ApiError) throw error;
+      throw new ApiError(502, 'Could not reach TMDB', 'UPSTREAM_ERROR');
     } finally {
       clearTimeout(timeout);
     }

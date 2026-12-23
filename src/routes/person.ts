@@ -1,41 +1,17 @@
 import { FastifyInstance } from 'fastify';
 import { tmdbClient } from '../providers/tmdb/client.js';
-import { cache, CACHE_TTL } from '../cache/cache.service.js';
+import { CACHE_TTL } from '../cache/cache.service.js';
+import { parseId } from '../lib/params.js';
+import { item, send } from './respond.js';
 
 export async function personRoutes(app: FastifyInstance) {
-  app.get('/api/v1/person/:id', async (request, reply) => {
-    const { id } = request.params as any;
-    const cacheKey = `person-${id}`;
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-    try {
-      const data = await tmdbClient.getPerson(parseInt(id));
-      cache.set(cacheKey, data, CACHE_TTL.DETAILS);
-      return reply.send({ success: true, data });
-    } catch (e: any) { throw e; }
-  });
+  const byId = (path: string, key: string, fetch: (id: number) => Promise<any>, pick?: (d: any) => unknown) =>
+    app.get(`/api/v1/person/:id${path}`, async (request, reply) => {
+      const id = parseId((request.params as any).id);
+      return send(reply, `${key}-${id}`, CACHE_TTL.DETAILS, item(() => fetch(id), pick));
+    });
 
-  app.get('/api/v1/person/:id/movie-credits', async (request, reply) => {
-    const { id } = request.params as any;
-    const cacheKey = `person-movie-${id}`;
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-    try {
-      const data = await tmdbClient.getPersonCredits(parseInt(id), 'movie');
-      cache.set(cacheKey, data.cast || [], CACHE_TTL.DETAILS);
-      return reply.send({ success: true, data: data.cast || [] });
-    } catch (e: any) { throw e; }
-  });
-
-  app.get('/api/v1/person/:id/tv-credits', async (request, reply) => {
-    const { id } = request.params as any;
-    const cacheKey = `person-tv-${id}`;
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-    try {
-      const data = await tmdbClient.getPersonCredits(parseInt(id), 'tv');
-      cache.set(cacheKey, data.cast || [], CACHE_TTL.DETAILS);
-      return reply.send({ success: true, data: data.cast || [] });
-    } catch (e: any) { throw e; }
-  });
+  byId('', 'person', (id) => tmdbClient.getPerson(id));
+  byId('/movie-credits', 'person-movie', (id) => tmdbClient.getPersonCredits(id, 'movie'), (d: any) => d?.cast ?? []);
+  byId('/tv-credits', 'person-tv', (id) => tmdbClient.getPersonCredits(id, 'tv'), (d: any) => d?.cast ?? []);
 }

@@ -1,93 +1,24 @@
 import { FastifyInstance } from 'fastify';
 import { tmdbClient } from '../providers/tmdb/client.js';
-import { cache, CACHE_TTL } from '../cache/cache.service.js';
+import { CACHE_TTL } from '../cache/cache.service.js';
+import { parsePage, parseQuery } from '../lib/params.js';
+import { list, send } from './respond.js';
 
 export async function searchRoutes(app: FastifyInstance) {
-  // Multi search
-  app.get('/api/v1/search', async (request, reply) => {
-    const { query, page: pageStr } = request.query as any;
-    const page = parseInt(pageStr || '1');
-
-    if (!query || query.trim().length === 0) {
-      return reply.status(400).send({
-        success: false,
-        error: { code: 'INVALID_QUERY', message: 'Query parameter is required' },
+  const searchRoute = (paths: string[], kind: 'multi' | 'movie' | 'tv') => {
+    for (const path of paths) {
+      app.get(path, async (request, reply) => {
+        const q = request.query as any;
+        const query = parseQuery(q.query ?? q.q);
+        const page = parsePage(q.page);
+        // "Loki", "loki" and " loki " are the same search, so they share one cache entry.
+        const key = `search-${kind}-${query.toLowerCase()}-${page}`;
+        const fetch = kind === 'multi' ? (p: number) => tmdbClient.searchMulti(query, p) : (p: number) => tmdbClient.search(kind, query, p);
+        return send(reply, key, CACHE_TTL.SEARCH, list(fetch, page));
       });
     }
-
-    const cacheKey = `search-${query}-${page}`;
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached, meta: { page } });
-
-    try {
-      const data = await tmdbClient.searchMulti(query, page);
-      cache.set(cacheKey, data.results, CACHE_TTL.SEARCH);
-      return reply.send({ success: true, data: data.results, meta: { page, totalPages: data.total_pages } });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, meta: { page, cached: true } });
-      throw error;
-    }
-  });
-
-  // Movie search
-  app.get('/api/v1/search/movie', async (request, reply) => {
-    const { query, page: pageStr } = request.query as any;
-    const page = parseInt(pageStr || '1');
-
-    if (!query || query.trim().length === 0) {
-      return reply.status(400).send({ success: false, error: { message: 'Query required' } });
-    }
-
-    const cacheKey = `search-movie-${query}-${page}`;
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-
-    try {
-      const data = await tmdbClient.search('movie', query, page);
-      cache.set(cacheKey, data.results, CACHE_TTL.SEARCH);
-      return reply.send({ success: true, data: data.results, meta: { page, totalPages: data.total_pages } });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, cached: true });
-      throw error;
-    }
-  });
-
-  // TV search
-  app.get('/api/v1/search/tv', async (request, reply) => {
-    const { query, page: pageStr } = request.query as any;
-    const page = parseInt(pageStr || '1');
-
-    if (!query || query.trim().length === 0) {
-      return reply.status(400).send({ success: false, error: { message: 'Query required' } });
-    }
-
-    const cacheKey = `search-tv-${query}-${page}`;
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-
-    try {
-      const data = await tmdbClient.search('tv', query, page);
-      cache.set(cacheKey, data.results, CACHE_TTL.SEARCH);
-      return reply.send({ success: true, data: data.results, meta: { page, totalPages: data.total_pages } });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, cached: true });
-      throw error;
-    }
-  });
-    app.get('/api/v1/search/multi', async (request, reply) => {
-    const { query, page: pageStr } = request.query as any;
-    const page = parseInt(pageStr || '1');
-    if (!query) return reply.status(400).send({ success: false, error: { message: 'Query required' } });
-    const cacheKey = `multi-${query}-${page}`;
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-    try {
-      const data = await tmdbClient.searchMulti(query, page);
-      cache.set(cacheKey, data.results, CACHE_TTL.SEARCH);
-      return reply.send({ success: true, data: data.results });
-    } catch (e: any) { throw e; }
-  });
+  };
+  searchRoute(['/api/v1/search', '/api/v1/search/multi'], 'multi');
+  searchRoute(['/api/v1/search/movie'], 'movie');
+  searchRoute(['/api/v1/search/tv'], 'tv');
 }

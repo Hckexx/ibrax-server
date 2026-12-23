@@ -8,6 +8,6 @@ export const config = {
     ttlSeconds: parseInt(process.env.CACHE_TTL_SECONDS || '3600'),
   },
   cors: {
-    origins: (process.env.CORS_ORIGINS || '*').split(','),
+    origins: (process.env.CORS_ORIGINS || '*').split(',').map((o) => o.trim()).filter(Boolean),
   },
 };

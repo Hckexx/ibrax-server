@@ -3,23 +3,24 @@ import { cached } from './cache/cached.js';
 import { CACHE_TTL } from './cache/cache.service.js';
 import { tmdbClient } from './providers/tmdb/client.js';
 import { animeClient } from './providers/anime/index.js';
+import { list, type Loaded } from './routes/respond.js';
 
 /**
  * Runs once after boot. Failures are only logged - warming is a nice-to-have.
  * Cache keys match the route handlers so the first real request is a cache hit.
  */
 export async function warmCache(log: FastifyBaseLogger) {
-  const tmdbJobs: Array<[string, () => Promise<any>]> = [
-    ['trending-movies-1', () => tmdbClient.getTrending('movie', 1).then((d) => d.results)],
-    ['trending-tv-1', () => tmdbClient.getTrending('tv', 1).then((d) => d.results)],
-    ['popular-movies-1', () => tmdbClient.getPopular('movie', 1).then((d) => d.results)],
-    ['popular-tv-1', () => tmdbClient.getPopular('tv', 1).then((d) => d.results)],
+  // Same keys and the same payload shape as the routes, so the first real request is a cache hit.
+  const tmdbJobs: Array<[string, number, () => Promise<Loaded>]> = [
+    ['trending-movies-1', CACHE_TTL.TRENDING, list((p) => tmdbClient.getTrending('movie', p), 1)],
+    ['trending-tv-1', CACHE_TTL.TRENDING, list((p) => tmdbClient.getTrending('tv', p), 1)],
+    ['popular-movies-1', CACHE_TTL.POPULAR, list((p) => tmdbClient.getPopular('movie', p), 1)],
+    ['popular-tv-1', CACHE_TTL.POPULAR, list((p) => tmdbClient.getPopular('tv', p), 1)],
   ];
-  const ttl: Record<string, number> = { 'trending-movies-1': CACHE_TTL.TRENDING, 'trending-tv-1': CACHE_TTL.TRENDING };
 
-  for (const [key, load] of tmdbJobs) {
+  for (const [key, ttlMs, load] of tmdbJobs) {
     try {
-      await cached(key, ttl[key] ?? CACHE_TTL.POPULAR, load);
+      await cached(key, ttlMs, load);
     } catch (error: any) {
       log.warn({ key, message: error?.message }, 'warmup (tmdb) skipped');
     }

@@ -1,279 +1,107 @@
 import { FastifyInstance } from 'fastify';
 import { tmdbClient } from '../providers/tmdb/client.js';
-import { cache, CACHE_TTL } from '../cache/cache.service.js';
+import { CACHE_TTL } from '../cache/cache.service.js';
+import { cached } from '../cache/cached.js';
+import { cleanFilters, parseGenres, parseId, parseIntIn, parsePage } from '../lib/params.js';
+import { item, list, send } from './respond.js';
+
+const first10 = (d: any) => d?.results?.slice(0, 10) ?? [];
+const results = (d: any) => d?.results ?? [];
+
+/** The newest and next episode in a small shape. TMDB calls these `last_episode_to_air` and `next_episode_to_air`. */
+const slimEpisode = (e: any) =>
+  e && typeof e === 'object'
+    ? { season: e.season_number, episode: e.episode_number, name: e.name ?? '', airDate: e.air_date ?? null, runtime: e.runtime ?? null }
+    : null;
 
 export async function tvRoutes(app: FastifyInstance) {
-  app.get('/api/v1/trending/tv', async (request, reply) => {
-    const page = parseInt((request.query as any).page || '1');
-    const cacheKey = `trending-tv-${page}`;
-    
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached, meta: { page } });
+  // ---------- lists ----------
+  const listRoute = (path: string, key: string, ttl: number, fetch: (page: number) => Promise<any>) =>
+    app.get(path, async (request, reply) => {
+      const page = parsePage((request.query as any).page);
+      return send(reply, `${key}-${page}`, ttl, list(fetch, page));
+    });
 
-    try {
-      const data = await tmdbClient.getTrending('tv', page);
-      cache.set(cacheKey, data.results, CACHE_TTL.TRENDING);
-      return reply.send({ success: true, data: data.results, meta: { page, totalPages: data.total_pages } });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, meta: { page, cached: true } });
-      throw error;
-    }
+  listRoute('/api/v1/trending/tv', 'trending-tv', CACHE_TTL.TRENDING, (p) => tmdbClient.getTrending('tv', p));
+  listRoute('/api/v1/tv/popular', 'popular-tv', CACHE_TTL.POPULAR, (p) => tmdbClient.getPopular('tv', p));
+  listRoute('/api/v1/tv/top-rated', 'top-rated-tv', CACHE_TTL.TOP_RATED, (p) => tmdbClient.getTopRated('tv', p));
+  listRoute('/api/v1/tv/airing-today', 'airing-today-tv', CACHE_TTL.POPULAR, (p) => tmdbClient.getAiringToday(p));
+
+  app.get('/api/v1/tv/genres', async (_request, reply) =>
+    send(reply, 'tv-genres', CACHE_TTL.POPULAR, item(() => tmdbClient.getGenres('tv'), (d: any) => d?.genres ?? [])));
+
+  app.get('/api/v1/discover/tv', async (request, reply) => {
+    const q = request.query as any;
+    const page = parsePage(q.page);
+    const genres = parseGenres(q.with_genres);
+    return send(reply, `discover-tv-${genres ?? 'all'}-${page}`, CACHE_TTL.POPULAR, list(
+      (p) => tmdbClient.discoverTV({ page: String(p), sort_by: 'popularity.desc', ...(genres ? { with_genres: genres } : {}) }),
+      page,
+    ));
   });
 
-  app.get('/api/v1/tv/popular', async (request, reply) => {
-    const page = parseInt((request.query as any).page || '1');
-    const cacheKey = `popular-tv-${page}`;
-    
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached, meta: { page } });
-
-    try {
-      const data = await tmdbClient.getPopular('tv', page);
-      cache.set(cacheKey, data.results, CACHE_TTL.POPULAR);
-      return reply.send({ success: true, data: data.results, meta: { page, totalPages: data.total_pages } });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, meta: { page, cached: true } });
-      throw error;
-    }
+  app.get('/api/v1/discover/tv/filter', async (request, reply) => {
+    const params = cleanFilters(request.query);
+    return send(reply, `disc-tv-filter-${JSON.stringify(params)}`, CACHE_TTL.POPULAR, async () => {
+      const d = await tmdbClient.discoverWithFilters('tv', params);
+      return { data: d?.results ?? [], meta: { totalPages: d?.total_pages } };
+    });
   });
 
-  app.get('/api/v1/tv/top-rated', async (request, reply) => {
-    const page = parseInt((request.query as any).page || '1');
-    const cacheKey = `top-rated-tv-${page}`;
-    
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached, meta: { page } });
+  app.get('/api/v1/trending/tv/day', async (_request, reply) =>
+    send(reply, 'trending-tv-day', CACHE_TTL.TRENDING, item(() => tmdbClient.getTrendingDay('tv'), results)));
 
-    try {
-      const data = await tmdbClient.getTopRated('tv', page);
-      cache.set(cacheKey, data.results, CACHE_TTL.TOP_RATED);
-      return reply.send({ success: true, data: data.results, meta: { page, totalPages: data.total_pages } });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, meta: { page, cached: true } });
-      throw error;
-    }
-  });
+  // ---------- one show ----------
+  const byId = (path: string, key: string, fetch: (id: number) => Promise<any>, pick?: (d: any) => unknown) =>
+    app.get(`/api/v1/tv/:id${path}`, async (request, reply) => {
+      const id = parseId((request.params as any).id);
+      return send(reply, `${key}-${id}`, CACHE_TTL.DETAILS, item(() => fetch(id), pick));
+    });
 
-  app.get('/api/v1/tv/:id', async (request, reply) => {
-    const { id } = request.params as any;
-    const cacheKey = `tv-${id}`;
-    
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
+  byId('', 'tv', (id) => tmdbClient.getDetails('tv', id));
+  byId('/credits', 'tv-credits', (id) => tmdbClient.getCredits('tv', id));
+  byId('/similar', 'tv-similar', (id) => tmdbClient.getSimilar('tv', id), first10);
+  byId('/videos', 'tv-videos', (id) => tmdbClient.getVideos('tv', id), results);
+  byId('/recommendations', 'tv-rec', (id) => tmdbClient.getRecommendations('tv', id), first10);
+  byId('/reviews', 'tv-reviews', (id) => tmdbClient.getReviews('tv', id), results);
+  byId('/images', 'tv-images', (id) => tmdbClient.getImages('tv', id));
 
-    try {
-      const data = await tmdbClient.getDetails('tv', parseInt(id));
-      cache.set(cacheKey, data, CACHE_TTL.DETAILS);
-      return reply.send({ success: true, data });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, cached: true });
-      throw error;
-    }
-  });
-
-  app.get('/api/v1/tv/:id/credits', async (request, reply) => {
-    const { id } = request.params as any;
-    const cacheKey = `tv-credits-${id}`;
-    
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-
-    try {
-      const data = await tmdbClient.getCredits('tv', parseInt(id));
-      cache.set(cacheKey, data, CACHE_TTL.DETAILS);
-      return reply.send({ success: true, data });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, cached: true });
-      throw error;
-    }
+  /**
+   * Light version of the details, for "new episodes" style rows: no seasons, no cast, no overviews.
+   * Shares the cached details of /tv/:id, so it costs no extra TMDB call when the show is already cached.
+   */
+  app.get('/api/v1/tv/:id/latest', async (request, reply) => {
+    const id = parseId((request.params as any).id);
+    return send(reply, `tv-latest-${id}`, CACHE_TTL.DETAILS, async () => {
+      const { data } = await cached(`tv-${id}`, CACHE_TTL.DETAILS, item(() => tmdbClient.getDetails('tv', id)));
+      const d: any = data.data;
+      return {
+        data: {
+          id: d?.id ?? id,
+          name: d?.name ?? '',
+          posterPath: d?.poster_path ?? null,
+          status: d?.status ?? '',
+          inProduction: Boolean(d?.in_production),
+          numberOfSeasons: d?.number_of_seasons ?? null,
+          lastEpisode: slimEpisode(d?.last_episode_to_air),
+          nextEpisode: slimEpisode(d?.next_episode_to_air),
+        },
+      };
+    });
   });
 
   app.get('/api/v1/tv/:id/season/:season', async (request, reply) => {
-    const { id, season } = request.params as any;
-    const cacheKey = `season-${id}-${season}`;
-    
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-
-    try {
-      const data = await tmdbClient.getSeasonDetails(parseInt(id), parseInt(season));
-      cache.set(cacheKey, data, CACHE_TTL.SEASONS);
-      return reply.send({ success: true, data });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, cached: true });
-      throw error;
-    }
+    const p = request.params as any;
+    const id = parseId(p.id);
+    const season = parseIntIn(p.season, 'season', 0, 200);
+    return send(reply, `season-${id}-${season}`, CACHE_TTL.SEASONS, item(() => tmdbClient.getSeasonDetails(id, season)));
   });
 
-      // Similar TV
-  app.get('/api/v1/tv/:id/similar', async (request, reply) => {
-    const { id } = request.params as any;
-    const cacheKey = `tv-similar-${id}`;
-    
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-
-    try {
-      const data = await tmdbClient.getSimilar('tv', parseInt(id));
-      cache.set(cacheKey, data.results?.slice(0, 10) || [], CACHE_TTL.DETAILS);
-      return reply.send({ success: true, data: data.results?.slice(0, 10) || [] });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, cached: true });
-      throw error;
-    }
-  });
-      app.get('/api/v1/tv/:id/videos', async (request, reply) => {
-    const { id } = request.params as any;
-    const cacheKey = `tv-videos-${id}`;
-    
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-
-    try {
-      const data = await tmdbClient.getVideos('tv', parseInt(id));
-      cache.set(cacheKey, data.results || [], CACHE_TTL.DETAILS);
-      return reply.send({ success: true, data: data.results || [] });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, cached: true });
-      throw error;
-    }
-  });
-    app.get('/api/v1/tv/airing-today', async (request, reply) => {
-    const page = parseInt((request.query as any).page || '1');
-    const cacheKey = `airing-today-tv-${page}`;
-    
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached, meta: { page } });
-
-    try {
-      const data = await tmdbClient.getAiringToday(page);
-      cache.set(cacheKey, data.results, CACHE_TTL.POPULAR);
-      return reply.send({ success: true, data: data.results, meta: { page, totalPages: data.total_pages } });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, meta: { page, cached: true } });
-      throw error;
-    }
-  });
-    app.get('/api/v1/tv/genres', async (request, reply) => {
-    const cacheKey = 'tv-genres';
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-
-    try {
-      const data = await tmdbClient.getGenres('tv');
-      cache.set(cacheKey, data.genres || [], CACHE_TTL.POPULAR);
-      return reply.send({ success: true, data: data.genres || [] });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, cached: true });
-      throw error;
-    }
-  });
-
-  app.get('/api/v1/discover/tv', async (request, reply) => {
-    const { with_genres, page: pageStr } = request.query as any;
-    const page = parseInt(pageStr || '1');
-    const cacheKey = `discover-tv-${with_genres || 'all'}-${page}`;
-    
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached, meta: { page } });
-
-    try {
-      const params: Record<string, string> = { page: page.toString(), sort_by: 'popularity.desc' };
-      if (with_genres) params.with_genres = with_genres;
-      
-      const data = await tmdbClient.discoverTV(params);
-      cache.set(cacheKey, data.results, CACHE_TTL.POPULAR);
-      return reply.send({ success: true, data: data.results, meta: { page, totalPages: data.total_pages } });
-    } catch (error: any) {
-      const stale = cache.peek(cacheKey);
-      if (stale) return reply.send({ success: true, data: stale, cached: true });
-      throw error;
-    }
-  });
-    // Trending Day
-  app.get('/api/v1/trending/tv/day', async (request, reply) => {
-    const cacheKey = 'trending-tv-day';
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-    try {
-      const data = await tmdbClient.getTrendingDay('tv');
-      cache.set(cacheKey, data.results, CACHE_TTL.TRENDING);
-      return reply.send({ success: true, data: data.results });
-    } catch (e: any) { throw e; }
-  });
-
-  // Recommendations
-  app.get('/api/v1/tv/:id/recommendations', async (request, reply) => {
-    const { id } = request.params as any;
-    const cacheKey = `tv-rec-${id}`;
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-    try {
-      const data = await tmdbClient.getRecommendations('tv', parseInt(id));
-      cache.set(cacheKey, data.results?.slice(0, 10) || [], CACHE_TTL.DETAILS);
-      return reply.send({ success: true, data: data.results?.slice(0, 10) || [] });
-    } catch (e: any) { throw e; }
-  });
-
-  // Reviews
-  app.get('/api/v1/tv/:id/reviews', async (request, reply) => {
-    const { id } = request.params as any;
-    const cacheKey = `tv-reviews-${id}`;
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-    try {
-      const data = await tmdbClient.getReviews('tv', parseInt(id));
-      cache.set(cacheKey, data.results || [], CACHE_TTL.DETAILS);
-      return reply.send({ success: true, data: data.results || [] });
-    } catch (e: any) { throw e; }
-  });
-
-  // Images
-  app.get('/api/v1/tv/:id/images', async (request, reply) => {
-    const { id } = request.params as any;
-    const cacheKey = `tv-images-${id}`;
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-    try {
-      const data = await tmdbClient.getImages('tv', parseInt(id));
-      cache.set(cacheKey, data, CACHE_TTL.DETAILS);
-      return reply.send({ success: true, data });
-    } catch (e: any) { throw e; }
-  });
-
-  // Episode details
   app.get('/api/v1/tv/:id/season/:season/episode/:episode', async (request, reply) => {
-    const { id, season, episode } = request.params as any;
-    const cacheKey = `episode-${id}-${season}-${episode}`;
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-    try {
-      const data = await tmdbClient.getEpisodeDetails(parseInt(id), parseInt(season), parseInt(episode));
-      cache.set(cacheKey, data, CACHE_TTL.SEASONS);
-      return reply.send({ success: true, data });
-    } catch (e: any) { throw e; }
-  });
-
-  // Discover with filters
-  app.get('/api/v1/discover/tv/filter', async (request, reply) => {
-    const params = request.query as Record<string, string>;
-    const cacheKey = `disc-tv-filter-${JSON.stringify(params)}`;
-    const cached = cache.get(cacheKey);
-    if (cached) return reply.send({ success: true, data: cached });
-    try {
-      const data = await tmdbClient.discoverWithFilters('tv', params);
-      cache.set(cacheKey, data.results, CACHE_TTL.POPULAR);
-      return reply.send({ success: true, data: data.results, meta: { totalPages: data.total_pages } });
-    } catch (e: any) { throw e; }
+    const p = request.params as any;
+    const id = parseId(p.id);
+    const season = parseIntIn(p.season, 'season', 0, 200);
+    const episode = parseIntIn(p.episode, 'episode', 1, 10000);
+    return send(reply, `episode-${id}-${season}-${episode}`, CACHE_TTL.SEASONS, item(() => tmdbClient.getEpisodeDetails(id, season, episode)));
   });
 }
