@@ -15,6 +15,8 @@ export interface AnimeItem {
   season?: string;
   rating?: string;
   duration?: string;
+  /** YouTube id of the trailer, when MyAnimeList has one. */
+  trailerKey?: string;
 }
 
 export interface AnimeEpisode {

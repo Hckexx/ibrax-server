@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.5.2
+- Anime details now include `trailerKey` (the YouTube id of the MyAnimeList trailer) when there is one, so apps can show a trailer preview.
+
 ## 1.5.1
 - Title logos: ask TMDB for English and language-neutral logos (`include_image_language=en,null`), so more titles get a logo.
 - GitHub Actions: compile check on every push, and a keep-warm ping (07:00-23:00 IST) so the first request is not a 30 second cold start.

@@ -97,6 +97,7 @@ class JikanClient {
       season: raw.season || undefined,
       rating: raw.rating || undefined,
       duration: raw.duration || undefined,
+      trailerKey: typeof raw.trailer?.youtube_id === 'string' && /^[\w-]{6,20}$/.test(raw.trailer.youtube_id) ? raw.trailer.youtube_id : undefined,
     };
   }
 
