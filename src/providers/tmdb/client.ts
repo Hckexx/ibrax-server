@@ -111,7 +111,7 @@ class TMDBClient {
   }
 
   async getImages(mediaType: 'movie' | 'tv', id: number) {
-    return this.request<any>(`/${mediaType}/${id}/images`);
+    return this.request<any>(`/${mediaType}/${id}/images`, { include_image_language: 'en,null' });
   }
 
   async getKeywords(id: number) {
